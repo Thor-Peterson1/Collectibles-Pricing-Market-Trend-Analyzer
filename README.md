@@ -13,8 +13,3 @@ An interactive data analysis and AI-powered web application for evaluating colle
 - **UI & Deployment:** Streamlit, Streamlit Community Cloud
 - **Data & Visualization:** pandas, Plotly
 - **AI Engine:** Groq API (JSON mode)
-
-## Running Locally
-1. Install dependencies: `pip install -r requirements.txt`
-2. Create `.streamlit/secrets.toml` with `GROQ_API_KEY = "your_key_here"`
-3. Run the app: `streamlit run app.py`
