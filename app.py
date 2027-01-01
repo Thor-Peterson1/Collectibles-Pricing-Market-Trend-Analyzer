@@ -121,9 +121,24 @@ with tab_deal:
 # ==========================================
 with tab_ebay:
     st.subheader("Upload Your eBay Seller Hub CSV")
-    st.caption("Download from **Seller Hub → Orders → Download report** (or **Reports → Download**). Dollar signs and headers are cleaned automatically.")
+    st.caption("Download from **Seller Hub → Orders → Download report** (or **Reports → Download**).")
 
     ebay_file = st.file_uploader("Upload eBay CSV Report", type=["csv"], key="ebay_csv_uploader")
+
+    def read_ebay_csv(uploaded_file):
+        """Scans past eBay's top metadata rows to find the real header row."""
+        uploaded_file.seek(0)
+        lines = uploaded_file.read().decode("utf-8-sig", errors="replace").splitlines()
+        header_idx = 0
+        header_keywords = ["item title", "sold for", "order number", "gross transaction", "total price", "transaction creation date"]
+        for i, line in enumerate(lines[:30]):
+            low = line.lower()
+            if sum(1 for kw in header_keywords if kw in low) >= 1 and "," in line:
+                header_idx = i
+                break
+        uploaded_file.seek(0)
+        df = pd.read_csv(uploaded_file, skiprows=header_idx)
+        return df.loc[:, ~df.columns.str.contains("^Unnamed", na=False)]
 
     def clean_currency(series):
         return (
@@ -136,49 +151,61 @@ with tab_ebay:
             .fillna(0.0)
         )
 
-    def read_ebay_csv(uploaded_file):
-        """Scans past eBay's top metadata rows to find the real header row."""
-        uploaded_file.seek(0)
-        lines = uploaded_file.read().decode("utf-8-sig", errors="replace").splitlines()
-        
-        header_idx = 0
-        header_keywords = ["item title", "sold for", "order number", "gross transaction", "total price", "transaction creation date"]
-        for i, line in enumerate(lines[:30]):
-            low = line.lower()
-            if sum(1 for kw in header_keywords if kw in low) >= 1 and "," in line:
-                header_idx = i
-                break
-        
-        uploaded_file.seek(0)
-        return pd.read_csv(uploaded_file, skiprows=header_idx)
+    def find_best_col(columns, exact_prefs, partial_prefs):
+        low_map = {c.lower().strip(): c for c in columns}
+        for p in exact_prefs:
+            if p in low_map:
+                return low_map[p]
+        for c in columns:
+            cl = c.lower()
+            if any(p in cl for p in partial_prefs):
+                return c
+        return columns[0]
 
     if ebay_file:
         raw_df = read_ebay_csv(ebay_file)
-        # Drop completely empty columns (like trailing commas)
-        raw_df = raw_df.loc[:, ~raw_df.columns.str.contains("^Unnamed", na=False)]
         cols = raw_df.columns.tolist()
-        
-        # Auto-detect common eBay title and price columns
-        title_candidates = [c for c in cols if any(k in c.lower() for k in ["item title", "title", "item name"])]
-        price_candidates = [c for c in cols if any(k in c.lower() for k in ["sold for", "total price", "gross transaction amount", "net amount", "item subtotal"])]
 
-        col_map1, col_map2 = st.columns(2)
-        with col_map1:
-            title_col = st.selectbox("Item Title Column", cols, index=cols.index(title_candidates[0]) if title_candidates else 0)
-        with col_map2:
-            price_col = st.selectbox("Sale Price / Amount Column", cols, index=cols.index(price_candidates[0]) if price_candidates else 0)
+        # Silently auto-detect the right columns
+        auto_title = find_best_col(
+            cols,
+            ["item title", "title", "item name"],
+            ["item title", "title", "item name", "description"]
+        )
+        auto_price = find_best_col(
+            cols,
+            ["sold for", "total price", "item subtotal", "gross transaction amount"],
+            ["sold for", "total price", "gross transaction", "subtotal", "net amount"]
+        )
+        auto_date = find_best_col(
+            cols,
+            ["sale date", "sold on date", "transaction creation date", "paid on date"],
+            ["sale date", "sold on", "transaction creation", "paid on", "date"]
+        )
 
-        work_df = raw_df[[title_col, price_col]].copy()
-        work_df.columns = ["title", "amount"]
-        work_df["title"] = work_df["title"].astype(str).str.strip()
-        work_df["amount"] = clean_currency(work_df["amount"])
+        # Hide column overrides in a collapsed box so the main UI stays clean
+        with st.expander("⚙️ Wrong columns detected? Override here"):
+            title_col = st.selectbox("Item Name Column", cols, index=cols.index(auto_title))
+            price_col = st.selectbox("Sale Price Column", cols, index=cols.index(auto_price))
+            date_col = st.selectbox("Sale Date Column", cols, index=cols.index(auto_date))
 
-        # Filter out blank/summary rows
-        work_df = work_df[(work_df["title"] != "") & (work_df["title"].str.lower() != "nan") & (work_df["amount"] > 0)]
+        work_df = pd.DataFrame({
+            "title": raw_df[title_col].astype(str).str.strip(),
+            "amount": clean_currency(raw_df[price_col]),
+            "date": pd.to_datetime(raw_df[date_col], errors="coerce")
+        })
+
+        # Remove blank/summary/zero rows
+        work_df = work_df[
+            (work_df["title"] != "")
+            & (work_df["title"].str.lower() != "nan")
+            & (work_df["amount"] > 0)
+        ]
 
         if work_df.empty:
-            st.warning("No valid sales rows found with the selected columns. Try picking different columns above.")
+            st.warning("No valid sales rows found. Open 'Override here' above to pick the right Item Name and Sale Price columns.")
         else:
+            # --- KPI ROW ---
             total_rev = work_df["amount"].sum()
             total_sales = len(work_df)
             avg_sale = work_df["amount"].mean()
@@ -190,28 +217,69 @@ with tab_ebay:
 
             st.markdown("---")
 
-            # Highest single sold items
-            top_highest = work_df.sort_values("amount", ascending=False).head(10)
-            fig_top = px.bar(
-                top_highest,
-                x="amount",
-                y="title",
-                orientation="h",
-                title="Top 10 Highest-Sold Items",
-                labels={"amount": "Sold Amount ($)", "title": "Item"}
+            # --- CLEAN GRAPH VIEW SELECTOR ---
+            view_choice = st.selectbox(
+                "📊 Choose What to View:",
+                [
+                    "📈 Sales Over Time (Monthly)",
+                    "🏆 Biggest Single Sales",
+                    "💰 Best Items by Total Revenue",
+                    "📦 Most Frequently Sold"
+                ]
             )
-            fig_top.update_layout(yaxis={"categoryorder": "total ascending"})
-            st.plotly_chart(fig_top, use_container_width=True)
 
-            # Best performers by total revenue
+            top_highest = work_df.sort_values("amount", ascending=False).head(10)
             grouped = (
                 work_df.groupby("title", as_index=False)
                 .agg(total_revenue=("amount", "sum"), units_sold=("amount", "count"), avg_price=("amount", "mean"))
                 .sort_values("total_revenue", ascending=False)
-                .head(10)
             )
-            st.markdown("#### Best Items by Total Revenue")
-            st.dataframe(grouped, use_container_width=True)
+
+            if view_choice == "📈 Sales Over Time (Monthly)":
+                dated_df = work_df.dropna(subset=["date"]).copy()
+                if dated_df.empty:
+                    st.info("No valid dates found in the selected date column. Try picking the date column in 'Override here'.")
+                else:
+                    dated_df["month"] = dated_df["date"].dt.to_period("M").dt.to_timestamp()
+                    monthly = dated_df.groupby("month", as_index=False).agg(revenue=("amount", "sum"), sales=("amount", "count"))
+                    fig = px.bar(
+                        monthly, x="month", y="revenue",
+                        title="Total Sales Revenue by Month",
+                        labels={"month": "Month", "revenue": "Revenue ($)"},
+                        text_auto="$.2s"
+                    )
+                    st.plotly_chart(fig, use_container_width=True)
+
+            elif view_choice == "🏆 Biggest Single Sales":
+                fig = px.bar(
+                    top_highest, x="amount", y="title", orientation="h",
+                    title="Top 10 Biggest Single Sales",
+                    labels={"amount": "Sold For ($)", "title": "Item"}
+                )
+                fig.update_layout(yaxis={"categoryorder": "total ascending"})
+                st.plotly_chart(fig, use_container_width=True)
+
+            elif view_choice == "💰 Best Items by Total Revenue":
+                fig = px.bar(
+                    grouped.head(10), x="total_revenue", y="title", orientation="h",
+                    title="Top 10 Items by Total Revenue",
+                    labels={"total_revenue": "Total Revenue ($)", "title": "Item"}
+                )
+                fig.update_layout(yaxis={"categoryorder": "total ascending"})
+                st.plotly_chart(fig, use_container_width=True)
+
+            elif view_choice == "📦 Most Frequently Sold":
+                top_qty = grouped.sort_values("units_sold", ascending=False).head(10)
+                fig = px.bar(
+                    top_qty, x="units_sold", y="title", orientation="h",
+                    title="Top 10 Most Frequently Sold Items",
+                    labels={"units_sold": "Units Sold", "title": "Item"}
+                )
+                fig.update_layout(yaxis={"categoryorder": "total ascending"})
+                st.plotly_chart(fig, use_container_width=True)
+
+            with st.expander("📋 View Top Items Table"):
+                st.dataframe(grouped.head(20), use_container_width=True)
 
             if st.button("🤖 Generate AI Store Recommendations", type="primary"):
                 stats_summary = {
@@ -219,12 +287,12 @@ with tab_ebay:
                     "total_sales": total_sales,
                     "avg_sale_price": round(avg_sale, 2),
                     "top_5_by_revenue": grouped.head(5).to_dict(orient="records"),
-                    "top_5_highest_single_sales": top_highest.head(5).to_dict(orient="records"),
+                    "top_5_highest_single_sales": top_highest.head(5)[["title", "amount"]].to_dict(orient="records"),
                 }
                 rec_prompt = f"""
                 Analyze this eBay collectibles store performance summary and return a JSON object with:
                 - "summary": 2 sentences on overall store health and price tier
-                - "restock_focus": list of 3 specific patterns or item types to source more of
+                - "restock_focus": list of 3 specific patterns or item types to source more of (based on actual item titles)
                 - "optimization_tips": list of 3 actionable pricing, bundling, or listing tips
 
                 Data:
@@ -253,6 +321,6 @@ with tab_ebay:
                         st.markdown(f"- {tip}")
 
         with st.expander("Preview Raw Uploaded CSV"):
-            st.dataframe(raw_df.head(20), use_container_width=True)
+            st.dataframe(raw_df.head(15), use_container_width=True)
     else:
-        st.info("Upload an eBay CSV report above to unlock revenue KPIs, top-seller charts, and AI store recommendations.")
+        st.info("Upload an eBay CSV report above to unlock revenue KPIs, charts, and AI store recommendations.")
