@@ -1,129 +1,241 @@
 import json
+import re
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 from groq import Groq
 
-st.set_page_config(page_title="Collectibles Market Analyzer", page_icon="📈", layout="wide")
+st.set_page_config(page_title="Collectibles Business Copilot", page_icon="📈", layout="wide")
 
 if "GROQ_API_KEY" not in st.secrets:
-    st.error("Missing GROQ_API_KEY in .streamlit/secrets.toml")
+    st.error("Missing GROQ_API_KEY in Streamlit Secrets.")
     st.stop()
 
 client = Groq(api_key=st.secrets["GROQ_API_KEY"])
 
-st.title("📈 Collectibles Pricing & Market Trend Analyzer")
-st.caption("Analyze sold comps, estimate net margins after fees, and get AI-backed Buy/Hold/Sell insights.")
+st.title("📈 Collectibles Business Copilot")
+st.caption("Evaluate potential card buys in seconds and analyze your real eBay Seller Hub CSV exports.")
 
-# --- SIDEBAR: Fee & Cost Assumptions ---
-st.sidebar.header("⚙️ Cost & Fee Settings")
-buy_cost = st.sidebar.number_input("Your Purchase Cost ($)", min_value=0.0, value=45.0, step=1.0)
-platform_fee_pct = st.sidebar.slider("Platform Fee (%)", min_value=0.0, max_value=20.0, value=13.25, step=0.25)
-shipping_cost = st.sidebar.number_input("Avg. Shipping + Supplies ($)", min_value=0.0, value=5.0, step=0.5)
+# --- SIDEBAR: Fee Settings ---
+st.sidebar.header("⚙️ Default Selling Costs")
+platform_fee_pct = st.sidebar.slider("Platform Fee (%)", 0.0, 20.0, 13.25, 0.25)
+fixed_fee = st.sidebar.number_input("Fixed Order Fee ($)", 0.0, 2.0, 0.40, 0.05)
+shipping_cost = st.sidebar.number_input("Avg. Shipping + Supplies ($)", 0.0, 25.0, 4.50, 0.25)
 
-# --- DATA INPUT: Upload CSV or Use Sample Data ---
-st.sidebar.header("📂 Sales Data")
-uploaded_file = st.sidebar.file_uploader("Upload Sold Comps CSV", type=["csv"])
+# --- TABS ---
+tab_deal, tab_ebay = st.tabs(["🃏 Quick Deal Checker", "📊 eBay CSV Performance Analyzer"])
 
-if uploaded_file:
-    df = pd.read_csv(uploaded_file)
-else:
-    st.info("Using sample sold-comps data. Upload a CSV with columns `date`, `item`, `condition`, and `sold_price` to analyze your own inventory.")
-    df = pd.DataFrame({
-        "date": pd.date_range(end=pd.Timestamp.today(), periods=12, freq="W"),
-        "item": ["Charizard Holo (Sample)"] * 12,
-        "condition": ["NM", "LP", "NM", "NM", "LP", "NM", "NM", "NM", "MP", "NM", "NM", "NM"],
-        "sold_price": [58, 49, 60, 62, 51, 65, 64, 68, 46, 70, 72, 75]
-    })
+# ==========================================
+# TAB 1: QUICK DEAL CHECKER (BUY/HOLD/SELL)
+# ==========================================
+with tab_deal:
+    st.subheader("Evaluate a Card Deal")
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        card_name = st.text_input("Card / Item Name", placeholder="e.g., Umbreon VMAX Alt Art")
+    with col2:
+        condition = st.selectbox("Condition", ["NM", "LP", "MP", "HP", "Damaged", "Graded (PSA/CGC)"])
+    with col3:
+        ask_price = st.number_input("Price You Found It For ($)", min_value=0.0, value=40.0, step=1.0)
 
-# Clean date column for charting
-df["date"] = pd.to_datetime(df["date"])
-df = df.sort_values("date")
-
-# Optional item filter if CSV has multiple items
-items = df["item"].unique().tolist()
-selected_item = st.selectbox("Select Collectible to Analyze:", items)
-item_df = df[df["item"] == selected_item].copy()
-
-# --- CORE CALCULATIONS ---
-avg_price = item_df["sold_price"].mean()
-median_price = item_df["sold_price"].median()
-volatility = item_df["sold_price"].std() if len(item_df) > 1 else 0.0
-
-net_after_fees = avg_price * (1 - platform_fee_pct / 100) - shipping_cost
-estimated_profit = net_after_fees - buy_cost
-roi_pct = (estimated_profit / buy_cost * 100) if buy_cost > 0 else 0.0
-
-# --- KPI METRICS ROW ---
-c1, c2, c3, c4 = st.columns(4)
-c1.metric("Average Sold Price", f"${avg_price:,.2f}", f"Median: ${median_price:,.2f}")
-c2.metric("Price Volatility (Std Dev)", f"${volatility:,.2f}")
-c3.metric("Est. Net Profit (Avg)", f"${estimated_profit:,.2f}")
-c4.metric("Est. ROI", f"{roi_pct:.1f}%")
-
-st.markdown("---")
-
-# --- PRICE TREND CHART ---
-fig = px.line(
-    item_df,
-    x="date",
-    y="sold_price",
-    markers=True,
-    hover_data=["condition"],
-    title=f"Sold Price Trend: {selected_item}",
-    labels={"date": "Sale Date", "sold_price": "Sold Price ($)"}
-)
-st.plotly_chart(fig, use_container_width=True)
-
-# --- STRUCTURED AI ANALYSIS (JSON MODE) ---
-if st.button("🤖 Run AI Market Analysis", type="primary"):
-    summary_stats = {
-        "item": selected_item,
-        "num_sales": len(item_df),
-        "avg_sold_price": round(avg_price, 2),
-        "median_sold_price": round(median_price, 2),
-        "min_price": round(item_df["sold_price"].min(), 2),
-        "max_price": round(item_df["sold_price"].max(), 2),
-        "std_dev": round(volatility, 2),
-        "recent_3_sales": item_df.tail(3)[["date", "condition", "sold_price"]].astype(str).to_dict(orient="records"),
-        "buy_cost": buy_cost,
-        "est_net_profit": round(estimated_profit, 2),
-        "est_roi_pct": round(roi_pct, 1)
-    }
-
-    prompt = f"""
-    Analyze these collectible sold comps and return a JSON object with exactly these keys:
-    - "verdict": one of "BUY", "HOLD", or "SELL"
-    - "confidence": one of "Low", "Medium", or "High"
-    - "trend_summary": 1-2 sentences describing price direction and stability
-    - "risk_factors": list of 2 short bullet strings
-    - "suggested_list_price": a realistic numeric target listing price
-
-    Data:
-    {json.dumps(summary_stats)}
-    """
-
-    with st.spinner("Analyzing market trend..."):
-        completion = client.chat.completions.create(
-            model="openai/gpt-oss-20b",
-            messages=[
-                {"role": "system", "content": "You are a data-driven collectibles market analyst. Respond strictly in valid JSON."},
-                {"role": "user", "content": prompt}
-            ],
-            response_format={"type": "json_object"}
+    col_m1, col_m2 = st.columns([1, 2])
+    with col_m1:
+        est_market_price = st.number_input(
+            "Est. Market / Sold Comp Price ($)",
+            min_value=0.0,
+            value=60.0,
+            step=1.0,
+            help="Enter the going rate from TCGplayer, PriceCharting, or eBay solds."
         )
-        result = json.loads(completion.choices[0].message.content)
+    with col_m2:
+        quick_comps = st.text_input(
+            "Optional: Recent Sold Comps (comma-separated)",
+            placeholder="e.g., 55, 58, 62, 60"
+        )
 
-    st.subheader(f"AI Verdict: `{result['verdict']}` (Confidence: {result['confidence']})")
-    st.write(result["trend_summary"])
+    # Parse optional comps list to refine market price
+    comp_values = []
+    if quick_comps.strip():
+        for token in quick_comps.split(","):
+            cleaned = re.sub(r"[^0-9.]", "", token.strip())
+            if cleaned:
+                comp_values.append(float(cleaned))
 
-    col_a, col_b = st.columns(2)
-    with col_a:
-        st.metric("Suggested List Price", f"${float(result['suggested_list_price']):,.2f}")
-    with col_b:
-        st.markdown("**Key Risk Factors:**")
-        for risk in result["risk_factors"]:
-            st.markdown(f"- {risk}")
+    used_market_price = sum(comp_values) / len(comp_values) if comp_values else est_market_price
+    net_sale = used_market_price * (1 - platform_fee_pct / 100) - fixed_fee - shipping_cost
+    est_profit = net_sale - ask_price
+    roi_pct = (est_profit / ask_price * 100) if ask_price > 0 else 0.0
+    break_even_buy = max(0.0, net_sale)
 
-with st.expander("View Raw Comps Table"):
-    st.dataframe(item_df, use_container_width=True)
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Target Sold Price", f"${used_market_price:,.2f}")
+    m2.metric("Break-Even Buy Price", f"${break_even_buy:,.2f}")
+    m3.metric("Est. Net Profit", f"${est_profit:,.2f}")
+    m4.metric("Est. ROI", f"{roi_pct:.1f}%")
+
+    if st.button("🤖 Get AI Buy / Hold / Sell Verdict", type="primary"):
+        if not card_name.strip():
+            st.warning("Enter a card or item name first.")
+        else:
+            payload = {
+                "card_name": card_name,
+                "condition": condition,
+                "ask_price": ask_price,
+                "market_price_used": round(used_market_price, 2),
+                "comps_entered": comp_values,
+                "net_after_fees_and_shipping": round(net_sale, 2),
+                "est_net_profit": round(est_profit, 2),
+                "est_roi_pct": round(roi_pct, 1),
+            }
+            prompt = f"""
+            Evaluate this collectible deal and return a JSON object with exactly these keys:
+            - "verdict": "BUY", "HOLD", or "SELL" (or "PASS")
+            - "confidence": "Low", "Medium", or "High"
+            - "reasoning": 2 concise sentences explaining why based on condition, margin, and ROI
+            - "max_recommended_buy": numeric max price to pay for a solid flip margin
+            - "action_tips": list of 2 short bullet strings (negotiation, grading, or timing tips)
+
+            Deal Data:
+            {json.dumps(payload)}
+            """
+            with st.spinner("Evaluating deal..."):
+                completion = client.chat.completions.create(
+                    model="openai/gpt-oss-20b",
+                    messages=[
+                        {"role": "system", "content": "You are a data-driven collectibles dealer analyst. Respond strictly in valid JSON."},
+                        {"role": "user", "content": prompt}
+                    ],
+                    response_format={"type": "json_object"}
+                )
+                result = json.loads(completion.choices[0].message.content)
+
+            st.markdown(f"### Verdict: `{result['verdict']}` (Confidence: {result['confidence']})")
+            st.write(result["reasoning"])
+            st.metric("Max Recommended Buy Price", f"${float(result['max_recommended_buy']):,.2f}")
+            st.markdown("**Action Tips:**")
+            for tip in result["action_tips"]:
+                st.markdown(f"- {tip}")
+
+# ==========================================
+# TAB 2: EBAY CSV PERFORMANCE ANALYZER
+# ==========================================
+with tab_ebay:
+    st.subheader("Upload Your eBay Seller Hub CSV")
+    st.caption("Download from **Seller Hub → Orders → Download report** (or **Reports → Download**). Dollar signs and headers are cleaned automatically.")
+
+    ebay_file = st.file_uploader("Upload eBay CSV Report", type=["csv"], key="ebay_csv_uploader")
+
+    def clean_currency(series):
+        return (
+            series.astype(str)
+            .str.replace("$", "", regex=False)
+            .str.replace(",", "", regex=False)
+            .str.replace("--", "0", regex=False)
+            .str.strip()
+            .pipe(pd.to_numeric, errors="coerce")
+            .fillna(0.0)
+        )
+
+    if ebay_file:
+        # eBay CSVs sometimes have metadata lines at the top; read normally first
+        raw_df = pd.read_csv(ebay_file)
+        cols = raw_df.columns.tolist()
+
+        # Auto-detect common eBay title and price columns
+        title_candidates = [c for c in cols if any(k in c.lower() for k in ["item title", "title", "item name"])]
+        price_candidates = [c for c in cols if any(k in c.lower() for k in ["sold for", "total price", "gross transaction amount", "net amount", "item subtotal"])]
+
+        col_map1, col_map2 = st.columns(2)
+        with col_map1:
+            title_col = st.selectbox("Item Title Column", cols, index=cols.index(title_candidates[0]) if title_candidates else 0)
+        with col_map2:
+            price_col = st.selectbox("Sale Price / Amount Column", cols, index=cols.index(price_candidates[0]) if price_candidates else 0)
+
+        work_df = raw_df[[title_col, price_col]].copy()
+        work_df.columns = ["title", "amount"]
+        work_df["title"] = work_df["title"].astype(str).str.strip()
+        work_df["amount"] = clean_currency(work_df["amount"])
+
+        # Filter out blank/summary rows
+        work_df = work_df[(work_df["title"] != "") & (work_df["title"].str.lower() != "nan") & (work_df["amount"] > 0)]
+
+        if work_df.empty:
+            st.warning("No valid sales rows found with the selected columns. Try picking different columns above.")
+        else:
+            total_rev = work_df["amount"].sum()
+            total_sales = len(work_df)
+            avg_sale = work_df["amount"].mean()
+
+            k1, k2, k3 = st.columns(3)
+            k1.metric("Total Revenue", f"${total_rev:,.2f}")
+            k2.metric("Total Sold Rows", f"{total_sales:,}")
+            k3.metric("Average Sale Price", f"${avg_sale:,.2f}")
+
+            st.markdown("---")
+
+            # Highest single sold items
+            top_highest = work_df.sort_values("amount", ascending=False).head(10)
+            fig_top = px.bar(
+                top_highest,
+                x="amount",
+                y="title",
+                orientation="h",
+                title="Top 10 Highest-Sold Items",
+                labels={"amount": "Sold Amount ($)", "title": "Item"}
+            )
+            fig_top.update_layout(yaxis={"categoryorder": "total ascending"})
+            st.plotly_chart(fig_top, use_container_width=True)
+
+            # Best performers by total revenue
+            grouped = (
+                work_df.groupby("title", as_index=False)
+                .agg(total_revenue=("amount", "sum"), units_sold=("amount", "count"), avg_price=("amount", "mean"))
+                .sort_values("total_revenue", ascending=False)
+                .head(10)
+            )
+            st.markdown("#### Best Items by Total Revenue")
+            st.dataframe(grouped, use_container_width=True)
+
+            if st.button("🤖 Generate AI Store Recommendations", type="primary"):
+                stats_summary = {
+                    "total_revenue": round(total_rev, 2),
+                    "total_sales": total_sales,
+                    "avg_sale_price": round(avg_sale, 2),
+                    "top_5_by_revenue": grouped.head(5).to_dict(orient="records"),
+                    "top_5_highest_single_sales": top_highest.head(5).to_dict(orient="records"),
+                }
+                rec_prompt = f"""
+                Analyze this eBay collectibles store performance summary and return a JSON object with:
+                - "summary": 2 sentences on overall store health and price tier
+                - "restock_focus": list of 3 specific patterns or item types to source more of
+                - "optimization_tips": list of 3 actionable pricing, bundling, or listing tips
+
+                Data:
+                {json.dumps(stats_summary)}
+                """
+                with st.spinner("Analyzing store performance..."):
+                    completion = client.chat.completions.create(
+                        model="openai/gpt-oss-20b",
+                        messages=[
+                            {"role": "system", "content": "You are an e-commerce collectibles business advisor. Respond strictly in valid JSON."},
+                            {"role": "user", "content": rec_prompt}
+                        ],
+                        response_format={"type": "json_object"}
+                    )
+                    recs = json.loads(completion.choices[0].message.content)
+
+                st.write(recs["summary"])
+                r1, r2 = st.columns(2)
+                with r1:
+                    st.markdown("**What to Source / Restock More Of:**")
+                    for item in recs["restock_focus"]:
+                        st.markdown(f"- {item}")
+                with r2:
+                    st.markdown("**Pricing & Listing Tips:**")
+                    for tip in recs["optimization_tips"]:
+                        st.markdown(f"- {tip}")
+
+        with st.expander("Preview Raw Uploaded CSV"):
+            st.dataframe(raw_df.head(20), use_container_width=True)
+    else:
+        st.info("Upload an eBay CSV report above to unlock revenue KPIs, top-seller charts, and AI store recommendations.")
