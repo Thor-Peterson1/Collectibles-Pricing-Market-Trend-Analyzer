@@ -136,11 +136,28 @@ with tab_ebay:
             .fillna(0.0)
         )
 
-    if ebay_file:
-        # eBay CSVs sometimes have metadata lines at the top; read normally first
-        raw_df = pd.read_csv(ebay_file)
-        cols = raw_df.columns.tolist()
+    def read_ebay_csv(uploaded_file):
+        """Scans past eBay's top metadata rows to find the real header row."""
+        uploaded_file.seek(0)
+        lines = uploaded_file.read().decode("utf-8-sig", errors="replace").splitlines()
+        
+        header_idx = 0
+        header_keywords = ["item title", "sold for", "order number", "gross transaction", "total price", "transaction creation date"]
+        for i, line in enumerate(lines[:30]):
+            low = line.lower()
+            if sum(1 for kw in header_keywords if kw in low) >= 1 and "," in line:
+                header_idx = i
+                break
+        
+        uploaded_file.seek(0)
+        return pd.read_csv(uploaded_file, skiprows=header_idx)
 
+    if ebay_file:
+        raw_df = read_ebay_csv(ebay_file)
+        # Drop completely empty columns (like trailing commas)
+        raw_df = raw_df.loc[:, ~raw_df.columns.str.contains("^Unnamed", na=False)]
+        cols = raw_df.columns.tolist()
+        
         # Auto-detect common eBay title and price columns
         title_candidates = [c for c in cols if any(k in c.lower() for k in ["item title", "title", "item name"])]
         price_candidates = [c for c in cols if any(k in c.lower() for k in ["sold for", "total price", "gross transaction amount", "net amount", "item subtotal"])]
