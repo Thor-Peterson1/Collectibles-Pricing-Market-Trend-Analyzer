@@ -1,5 +1,3 @@
-# Collectibles-Pricing-Market-Trend-Analyzer
-
 # 📈 Collectibles Pricing & Market Trend Analyzer
 
 An interactive data analysis and AI-powered web application for evaluating collectible sold comps, estimating net profit margins after fees, and generating structured **Buy / Hold / Sell** recommendations.
